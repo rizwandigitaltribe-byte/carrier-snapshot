@@ -81,6 +81,33 @@ npm run build
 node --check scripts/sync-carrier-index.mjs   # and the other three scripts
 ```
 
+## Deploy (2026-12-28)
+
+- Commit `39225dc` (`fix: query the census across both DOT hosts before backing
+  off`) is on **`fork`** — `rizwandigitaltribe-byte/carrier-snapshot`, `main`.
+- `origin` (`jerryclarkrf-arch/carrier-snapshot`) **rejected** the push: the git
+  credentials in use belong to `rizwandigitaltribe-byte`, which has no write
+  access there. `origin/main` is 14 commits behind and already was.
+- **A git push does not deploy this project.** No Vercel commit statuses or
+  deployments are posted for any fork commit, so the deploy is a CLI step:
+  ```bash
+  vercel --prod --yes      # CLI is logged in as jerryclarkrf-2319
+  ```
+  That produced `https://carrier-snapshot-c19naj3p4-…vercel.app`, aliased to
+  `https://carrier-snapshot.vercel.app`, ready in 40 s. `.vercelignore` keeps
+  `docs/`, `scripts/`, `.github/` and `.env*` out of the upload.
+- Verified after the deploy:
+  - `/api/health/dot` returns `hosts[]` + `answeredBy`; one probe showed
+    `answeredBy: https://datahub.transportation.gov` while the portal was 429.
+  - `/api/search?q=FALCON` answered from the index (`source=index`, `total=820`)
+    with the "Live FMCSA census unavailable" notice.
+- The fork's scheduled workflows were **failing before this change**: the daily
+  delta on 2026-12-24…27 failed after ~18 minutes at the
+  `Sync carriers added in the last 30 days` step — the old 12-attempt backoff
+  against 429s — and `/api/health/index` still reported `lastSync: 2026-12-22
+  19:46`. The fork now carries `fetchAnyHost()`, so the next 13:00 UTC run should
+  recover the index: check `/api/health/index` → `lastSync`.
+
 ## If something goes wrong
 
 | Symptom | Likely cause | Fix |
@@ -99,8 +126,9 @@ node --check scripts/sync-carrier-index.mjs   # and the other three scripts
   In the scripts, drop the second entry from `CENSUS_HOSTS`.
 - **Full revert of this session:** `git revert <commit-sha>` — the change is
   self-contained (no migration, no env change, no schema change).
-- After reverting a script or workflow change, the fork needs
-  **Sync fork → Update branch** before its schedules pick it up
+- After reverting, **push to `fork`**: its schedules run whatever is on
+  `fork/main` (where this session's commits went). If a change ever lands on
+  upstream instead, the fork needs **Sync fork → Update branch**
   ([run-sync-from-fork.md](./run-sync-from-fork.md)).
 
 ## Not done / open items
