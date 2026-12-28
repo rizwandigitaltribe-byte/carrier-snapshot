@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth/server';
-import { sodaJson, asSodaError, sodaCooldown } from '@/lib/soda';
+import { sodaJsonAny, asSodaError, sodaCooldownAny } from '@/lib/soda';
 import { fetchSaferSnapshot, searchSaferByName, type SaferCarrier } from '@/lib/safer';
 import {
   CARGO_BIT,
@@ -17,14 +17,14 @@ import {
   type CarrierIndexResult,
   type IndexedCarrier,
 } from '@/lib/carrier-index';
-import { censusResource } from '@/lib/dot-api';
+import { censusResources } from '@/lib/dot-api';
 
 export const dynamic = 'force-dynamic';
 // The census feed can be slow while it is throttled; the retry loop needs room
 // instead of being killed by the platform's default function timeout.
 export const maxDuration = 30;
 
-const CENSUS = censusResource();
+const CENSUS = censusResources();
 // The census is refreshed daily, so holding results for an hour is safe and
 // makes repeat lookups instant even while the feed is slow.
 const CENSUS_TTL = 60 * 60 * 1000;
@@ -520,7 +520,7 @@ export async function GET(req: NextRequest) {
     const hit = cached(key);
     if (typeof hit === 'number') return hit;
     try {
-      const rows = await sodaJson<Row[]>(
+      const rows = await sodaJsonAny<Row[]>(
         CENSUS,
         {
           $select: 'count(*)',
@@ -539,7 +539,7 @@ export async function GET(req: NextRequest) {
   };
 
   const fetchRows = (where: string) =>
-    sodaJson<Row[]>(
+    sodaJsonAny<Row[]>(
       CENSUS,
       {
         $limit: String(limit),
@@ -606,7 +606,7 @@ export async function GET(req: NextRequest) {
     ];
     if ((fName || fDba) && !fullText) bits.push('Name filters use word-prefix matching.');
     if (fContact) bits.push('Contact matches by prefix.');
-    if (sodaCooldown(CENSUS)) {
+    if (sodaCooldownAny(CENSUS)) {
       bits.push('The live FMCSA census is rate-limited right now, so census-only fields may be missing.');
     }
     return bits.join(' ');
@@ -983,7 +983,7 @@ export async function GET(req: NextRequest) {
         filterStatus && !filterStatus.ready
           ? ` The Advanced filter columns are still being loaded${filterStatus.progress ? ` (${filterStatus.progress})` : ''}; they will answer locally once that finishes.`
           : '';
-      const cooldown = sodaCooldown(CENSUS);
+      const cooldown = sodaCooldownAny(CENSUS);
       return {
         error: {
           message: err.retryable

@@ -11,8 +11,8 @@ import {
   type InactiveIndexStatus,
   type SyncRun,
 } from '@/lib/carrier-index';
-import { asSodaError, sodaCooldown, sodaJson } from '@/lib/soda';
-import { DATA_HUB, censusResource } from '@/lib/dot-api';
+import { asSodaError, sodaCooldownAny, sodaJson, type SodaError } from '@/lib/soda';
+import { DATA_HUB, censusResources } from '@/lib/dot-api';
 
 /** The jobs the console can trigger, mirroring .github/workflows. */
 export interface AdminJob {
@@ -125,7 +125,7 @@ export async function healthSnapshot(): Promise<HealthSnapshot> {
     activeFilters,
     inactive,
     inactiveComplete,
-    cooldown: sodaCooldown(censusResource()),
+    cooldown: sodaCooldownAny(censusResources()),
     censusHost: DATA_HUB,
     lastCheck,
     activeRuns,
@@ -139,17 +139,32 @@ export async function healthSnapshot(): Promise<HealthSnapshot> {
   };
 }
 
-/** One live census request, recorded so the page can show the last result. */
+/** One live census request per host, recorded so the page can show the last result. */
 export async function probeCensus(): Promise<CensusCheck> {
   const started = Date.now();
+  let answeredBy: string | null = null;
+  let lastError: SodaError | null = null;
+
+  // The throttle is per request, so the portal often answers while the hub is
+  // throttled; the recorded message names whichever host actually replied.
+  for (const resource of censusResources()) {
+    try {
+      await sodaJson<unknown[]>(
+        resource,
+        { $limit: '1', $select: 'dot_number' },
+        { attempts: 1, timeoutMs: 6000, ignoreCooldown: true }
+      );
+      answeredBy = new URL(resource).origin;
+      break;
+    } catch (error) {
+      lastError = asSodaError(error);
+    }
+  }
+
   try {
-    await sodaJson<unknown[]>(
-      censusResource(),
-      { $limit: '1', $select: 'dot_number' },
-      { attempts: 1, timeoutMs: 6000, ignoreCooldown: true }
-    );
+    if (!answeredBy) throw lastError ?? new Error('The FMCSA census did not answer.');
     const latencyMs = Date.now() - started;
-    const message = `Census responded from ${DATA_HUB}`;
+    const message = `Census responded from ${answeredBy}`;
     await query(
       `INSERT INTO census_health_checks (ok, status, latency_ms, message) VALUES (true, 200, $1, $2)`,
       [latencyMs, message]

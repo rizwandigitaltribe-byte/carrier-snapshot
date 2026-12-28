@@ -22,7 +22,7 @@ not disclosed). `robots: noindex` is set on the whole `/admin` tree.
 |---|---|
 | Active index card | `carrierIndexStats()`, `filterIndexStatus()` — rows, size, last successful sync, filter-column readiness, size bar against the ~850 MB target |
 | Inactive index card | `inactiveIndexStats()`, `inactiveIndexStatus()` — rows, size, last sync, whether a full pass completed |
-| Live census card | `sodaCooldown()` plus the last manual probe (`census_health_checks`) |
+| Live census card | `sodaCooldownAny()` plus the last manual probe (`census_health_checks`, which names the host that answered) |
 | Scheduled syncs | `ADMIN_JOBS` — one "Run now" button per workflow |
 | Run history | `carrier_index_sync_runs` from **both** Neon projects + the latest GitHub Actions runs |
 | Signed-up users | `neon_auth."user"` (Managed Better Auth) joined to `watches` for watchlist counts |

@@ -23,7 +23,12 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import pg from 'pg';
 
-const CENSUS = 'https://datahub.transportation.gov/resource/az4n-8mr2.json';
+// The census is federated and throttled per request, and both DOT hosts serve
+// it — either can answer while the other is throttled — so a failed attempt
+// moves to the other host before waiting. See docs/census-status.md.
+const CENSUS_HOSTS = ['https://datahub.transportation.gov', 'https://data.transportation.gov'];
+const censusUrl = (host, params) =>
+  `${host}/resource/az4n-8mr2.json?${new URLSearchParams(params)}`;
 const DOT_PAGE = 50000;
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -66,35 +71,57 @@ const scopeWhere = scope === 'inactive' ? "status_code<>'A'" : "status_code='A'"
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * One pass over both census hosts; returns the first response that is OK.
+ * The throttle is per request, so a host that just returned 429 says nothing
+ * about the other one — trying both before waiting is what makes the feed
+ * usable. A status that is not throttling or 5xx is marked non-retryable.
+ */
+async function fetchAnyHost(params) {
+  let lastError = null;
+  for (const host of CENSUS_HOSTS) {
+    let res;
+    try {
+      res = await fetch(censusUrl(host, params), {
+        headers: token ? { 'X-App-Token': token } : {},
+        signal: AbortSignal.timeout(180_000),
+      });
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+      continue;
+    }
+    if (res.ok) return res;
+    const body = (await res.text()).slice(0, 200);
+    const error = new Error(`Census returned ${res.status}: ${body}`);
+    if (res.status !== 429 && res.status < 500) {
+      error.retryable = false;
+      throw error;
+    }
+    lastError = error;
+  }
+  throw lastError ?? new Error('No census host answered');
+}
+
 /** The census throttles hard (429/503); retry with a widening backoff. */
 async function fetchPage(offset) {
-  const url = `${CENSUS}?${new URLSearchParams({
+  const params = {
     $select: 'dot_number',
     $order: 'dot_number',
     $where: scopeWhere,
     $limit: String(DOT_PAGE),
     $offset: String(offset),
-  })}`;
+  };
   for (let attempt = 1; ; attempt++) {
-    let res;
     try {
-      res = await fetch(url, {
-        headers: token ? { 'X-App-Token': token } : {},
-        signal: AbortSignal.timeout(180_000),
-      });
+      return await (await fetchAnyHost(params)).json();
     } catch (error) {
-      if (attempt >= 8) throw error;
-      await sleep(Math.min(10_000 * attempt, 60_000));
-      continue;
+      if (error.retryable === false || attempt >= 12) throw error;
+      const wait = Math.min(15_000 * attempt, 120_000);
+      console.log(
+        `  throttled at offset ${offset} (${error instanceof Error ? error.message : String(error)}) - waiting ${Math.round(wait / 1000)}s`
+      );
+      await sleep(wait);
     }
-    if (res.ok) return await res.json();
-    if (res.status !== 429 && res.status < 500) {
-      throw new Error(`Census returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    }
-    if (attempt >= 12) throw new Error(`Census stayed throttled (${res.status}) at offset ${offset}`);
-    const wait = Math.min(15_000 * attempt, 120_000);
-    console.log(`  throttled at offset ${offset} (${res.status}) - waiting ${Math.round(wait / 1000)}s`);
-    await sleep(wait);
   }
 }
 

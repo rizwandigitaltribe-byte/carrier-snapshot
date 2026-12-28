@@ -28,7 +28,12 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import pg from 'pg';
 
-const CENSUS = 'https://datahub.transportation.gov/resource/az4n-8mr2.json';
+// The census is federated and throttled per request, and both DOT hosts serve
+// it — either can answer while the other is throttled — so a failed attempt
+// moves to the other host before waiting. See docs/census-status.md.
+const CENSUS_HOSTS = ['https://datahub.transportation.gov', 'https://data.transportation.gov'];
+const censusUrl = (host, params) =>
+  `${host}/resource/az4n-8mr2.json?${new URLSearchParams(params)}`;
 
 /**
  * Cargo columns in bit order for `carrier_index.cargo_flags`.
@@ -167,6 +172,39 @@ const modeLabel = dotsMode
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * One pass over both census hosts; returns the first response that is OK.
+ *
+ * The throttle is per request, so a host that just returned 429 says nothing
+ * about the other one — trying both before waiting is what makes the feed
+ * usable. A status that is not throttling or 5xx is marked non-retryable,
+ * because every host would answer the same way.
+ */
+async function fetchAnyHost(params) {
+  let lastError = null;
+  for (const host of CENSUS_HOSTS) {
+    let res;
+    try {
+      res = await fetch(censusUrl(host, params), {
+        headers: token ? { 'X-App-Token': token } : {},
+        signal: AbortSignal.timeout(180_000),
+      });
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+      continue;
+    }
+    if (res.ok) return res;
+    const body = (await res.text()).slice(0, 300);
+    const error = new Error(`Socrata ${res.status}: ${body}`);
+    if (res.status !== 429 && res.status < 500) {
+      error.retryable = false;
+      throw error;
+    }
+    lastError = error;
+  }
+  throw lastError ?? new Error('No census host answered');
+}
+
+/**
  * Resumable-refresh bookkeeping. `full_sync_cursor` holds the last dot_number a
  * full pass reached, so a refresh interrupted by DOT throttling continues where
  * it stopped instead of starting over (which is why full runs never finished).
@@ -275,41 +313,27 @@ async function fetchPage(offset, cursor, extraWhere = null) {
   // feed and a page has to be retried minutes later.
   if (cursor !== null) clauses.push(`dot_number > ${cursor}`);
 
-  const url = `${CENSUS}?${new URLSearchParams({
+  const params = {
     $limit: String(pageSize),
     $offset: String(offset),
     $select: FIELDS.join(','),
     $order: 'dot_number',
     $where: clauses.join(' AND '),
-  })}`;
+  };
 
   for (let attempt = 1; ; attempt++) {
-    let res;
     try {
-      res = await fetch(url, {
-        headers: token ? { 'X-App-Token': token } : {},
-        signal: AbortSignal.timeout(180_000),
-      });
+      return await (await fetchAnyHost(params)).json();
     } catch (error) {
-      if (attempt >= 12) throw error;
+      if (error.retryable === false || attempt >= 12) throw error;
+      // The federated census throttles in long windows; wait it out rather than
+      // failing a multi-hour bulk load.
       const wait = Math.min(30_000 * attempt, 180_000);
       console.log(
-        `  network error (${error instanceof Error ? error.message : String(error)}) — retrying in ${wait / 1000}s (attempt ${attempt})`
+        `  ${error instanceof Error ? error.message : String(error)} — retrying in ${wait / 1000}s (attempt ${attempt})`
       );
       await sleep(wait);
-      continue;
     }
-    if (res.ok) return res.json();
-    const retryable = res.status === 429 || res.status >= 500;
-    if (!retryable || attempt >= 12) {
-      const body = (await res.text()).slice(0, 300);
-      throw new Error(`Socrata ${res.status}: ${body}`);
-    }
-    // The federated census throttles in long windows; wait it out rather than
-    // failing a multi-hour bulk load.
-    const wait = Math.min(30_000 * attempt, 180_000);
-    console.log(`  HTTP ${res.status} — retrying in ${wait / 1000}s (attempt ${attempt})`);
-    await sleep(wait);
   }
 }
 

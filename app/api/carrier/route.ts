@@ -1,14 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth/server';
-import { sodaJson } from '@/lib/soda';
+import { sodaJsonAny } from '@/lib/soda';
 import { fetchSaferSnapshot } from '@/lib/safer';
 import { hasCargo, lookupCarrierIndexByNumber, type IndexedCarrier } from '@/lib/carrier-index';
-import { censusResource } from '@/lib/dot-api';
+import { censusResources } from '@/lib/dot-api';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 20;
 
-const CENSUS = censusResource();
+const CENSUS = censusResources();
 const TTL = 60 * 60 * 1000;
 const MAX_CACHE = 500;
 const cache = new Map<string, { ts: number; data: unknown }>();
@@ -111,7 +111,7 @@ export async function GET(req: NextRequest) {
   // milliseconds, and the index must not add its latency to SAFER's.
   const [indexed, censusRows] = await Promise.all([
     indexedRow(),
-    sodaJson<Row[]>(
+    sodaJsonAny<Row[]>(
       CENSUS,
       { $limit: '1', $select: SELECT, $where: `dot_number='${dot}'` },
       { attempts: 1, timeoutMs: 4000 }

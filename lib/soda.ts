@@ -1,14 +1,15 @@
 /**
  * Resilient client for the DOT Data Hub (Socrata / SODA).
  *
- * `data.transportation.gov` is being retired (every response carries
- * `Deprecation`/`Sunset: 2026-12-22`); `datahub.transportation.gov` is the
- * authoritative host for the same dataset ids — see `lib/dot-api.ts`.
+ * `datahub.transportation.gov` is the authoritative host for the same dataset
+ * ids; `data.transportation.gov` still answers for them past its advertised
+ * sunset and is used as the census failover host — see `lib/dot-api.ts`.
  *
  * The FMCSA "Company Census File" is rate-limited at the source: it returns
- * HTTP 429 for hours (with or without an app token, from any IP), and the feed
- * occasionally hangs. Every route that reads it needs the same timeout + retry
- * behaviour, so it lives here instead of being re-implemented per route.
+ * HTTP 429 or 503 for most requests (with or without an app token) and the feed
+ * occasionally hangs. Every route that reads it needs the same timeout, retry
+ * and multi-host behaviour, so it lives here instead of being re-implemented
+ * per route.
  */
 
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -113,6 +114,22 @@ export function sodaCooldown(resource: string): SodaCooldown | null {
     status: entry.status,
     message: entry.message,
   };
+}
+
+/**
+ * Cooldown for a dataset that is published on several hosts: null while any of
+ * them can still answer. `sodaJsonAny` opens a cooldown per host, so a
+ * single-host check would report "rate-limited" while the failover host is
+ * answering normally.
+ */
+export function sodaCooldownAny(resources: string[]): SodaCooldown | null {
+  let worst: SodaCooldown | null = null;
+  for (const resource of resources) {
+    const cooldown = sodaCooldown(resource);
+    if (!cooldown) return null;
+    if (!worst || cooldown.secondsLeft > worst.secondsLeft) worst = cooldown;
+  }
+  return worst;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -260,5 +277,37 @@ export async function sodaJson<T>(
     }
   }
 
+  throw lastError ?? new SodaError('FMCSA census request failed.');
+}
+
+/**
+ * Query a dataset that is published on more than one host, in order.
+ *
+ * The census is federated and throttled per request (see `lib/dot-api.ts`), and
+ * a throttled request on one host says nothing about the other: on 2026-12-28
+ * either host answered 200 while the other returned 429/503 in the same round.
+ * Trying the next host before backing off turns a ~35% success rate per request
+ * into roughly 60% for a two-host list, so every census read goes through here.
+ *
+ * A non-retryable failure (400, 404) would be the same on every host, so it is
+ * thrown at once; throttling, 5xx and timeouts move on to the next host. Each
+ * host keeps its own cooldown, and `sodaCooldownAny()` reports a cooldown only
+ * once every host is gated.
+ */
+export async function sodaJsonAny<T>(
+  resources: string[],
+  params: Record<string, string> = {},
+  opts: SodaOptions = {}
+): Promise<T> {
+  let lastError: SodaError | null = null;
+  for (const resource of resources) {
+    try {
+      return await sodaJson<T>(resource, params, opts);
+    } catch (e) {
+      const err = asSodaError(e);
+      lastError = err;
+      if (!err.retryable) throw err;
+    }
+  }
   throw lastError ?? new SodaError('FMCSA census request failed.');
 }

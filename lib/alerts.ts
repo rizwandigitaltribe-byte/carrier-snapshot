@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { query } from '@/lib/db';
-import { censusResource } from '@/lib/dot-api';
+import { censusResources } from '@/lib/dot-api';
+import { sodaJsonAny } from '@/lib/soda';
 
-const CENSUS = censusResource();
-const headers = () => ({ 'X-App-Token': process.env.DOT_APP_TOKEN || '' });
+const CENSUS = censusResources();
+const CENSUS_FIELDS =
+  'dot_number,legal_name,dba_name,status_code,docket1_status_code,phone,email_address,phy_city,phy_state,phy_zip,power_units,total_drivers,add_date,mcsipdate';
 
 type Row = Record<string, unknown>;
 const str = (v: unknown) => (v === undefined || v === null ? null : String(v));
@@ -30,12 +32,16 @@ export interface CensusProfile {
 }
 
 export async function fetchCensusProfile(dot: string): Promise<CensusProfile | null> {
-  const url = `${CENSUS}?$limit=1&$where=${encodeURIComponent(
-    `dot_number='${dot}'`,
-  )}&$select=dot_number,legal_name,dba_name,status_code,docket1_status_code,phone,email_address,phy_city,phy_state,phy_zip,power_units,total_drivers,add_date,mcsipdate`;
   try {
-    const res = await fetch(url, { headers: headers() });
-    const rows = await res.json();
+    // Read through the shared client rather than a bare fetch: the census answers
+    // only a fraction of requests and either host can be the one that does. A bare
+    // fetch also parsed the 429/503 JSON error body as data and returned null,
+    // which made the daily check skip watched carriers without saying so.
+    const rows = await sodaJsonAny<Row[]>(
+      CENSUS,
+      { $limit: '1', $where: `dot_number='${dot}'`, $select: CENSUS_FIELDS },
+      { attempts: 2, timeoutMs: 8000 }
+    );
     if (!Array.isArray(rows) || rows.length === 0) return null;
     const r = rows[0] as Row;
     return {

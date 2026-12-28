@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server';
 import * as cheerio from 'cheerio';
 import { auth } from '@/lib/auth/server';
-import { censusResource, dotResource } from '@/lib/dot-api';
+import { censusResources, dotResource } from '@/lib/dot-api';
+import { sodaJson } from '@/lib/soda';
 
 export const dynamic = 'force-dynamic';
 
 const INSURANCE = dotResource('qh9u-swkp');
 const FINREQ = dotResource('inys-ebih');
-const CENSUS = censusResource();
+const CENSUS = censusResources();
 const TTL = 12 * 60 * 60 * 1000;
 const MAX_CACHE = 500;
 const SCRAPE_TIMEOUT = 6000;
@@ -69,8 +70,21 @@ const soda = async (url: string): Promise<Row[]> => {
 };
 
 const censusOwner = async (dot: string): Promise<string | null> => {
-  const rows = await soda(`${CENSUS}?$select=company_officer_1&$where=${enc(`dot_number='${dot}'`)}&$limit=1`);
-  return str(rows[0] || {}, 'company_officer_1') || null;
+  // The census is throttled per request and either host can be the one that
+  // answers, so try both before giving up on the owner name.
+  for (const resource of CENSUS) {
+    try {
+      const rows = await sodaJson<Row[]>(
+        resource,
+        { $select: 'company_officer_1', $where: `dot_number='${dot}'`, $limit: '1' },
+        { attempts: 1, timeoutMs: 6000 }
+      );
+      return str(rows[0] || {}, 'company_officer_1') || null;
+    } catch {
+      // Throttled or timed out on this host: try the next one.
+    }
+  }
+  return null;
 };
 
 const financial = async (dot: string) => {

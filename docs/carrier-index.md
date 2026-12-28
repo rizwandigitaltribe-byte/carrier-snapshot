@@ -136,24 +136,36 @@ which is what previously hid the fact that full refreshes were dying.
 
 ## Census outages
 
-The census is the one dataset that has to be treated as optional: it returns
-HTTP 429 at the source for hours at a time (verified with and without an app
-token, from multiple IPs/countries, while every other DOT dataset answers in
-under a second — so it is a dataset-level limit, not a quota or geo block).
+The census is the one dataset that has to be treated as optional: it is federated
+to FMCSA's own server, which throttles most requests — measured 2026-12-28, about a
+third answer 200 and the rest 429 (`too-many-requests`) or 503
+(`service-unavailable`), with or without an app token, while every other DOT
+dataset answers normally in the same window. Measurements and alternates:
+[census-status.md](./census-status.md).
 
-`lib/soda.ts` keeps a per-resource cooldown: the first 429 or timeout opens a
+`lib/soda.ts` keeps a per-resource cooldown: the first 429, 5xx or timeout opens a
 60 s gate, so repeat searches fail in milliseconds instead of queueing behind the
-throttled feed. `/api/health/dot` bypasses the gate and reports `host` and
-`cooldown`, so it always shows the live upstream state. `/api/carrier` merges the
-index row with SAFER, which keeps detail cards populated while the census is
-unavailable.
+throttled feed. The failures are per request rather than per host, so census reads
+go through `sodaJsonAny(censusResources(), …)`, which tries the hub and then
+`data.transportation.gov` before backing off, and `sodaCooldownAny()` reports a
+cooldown only once both hosts are gated. `/api/health/dot` bypasses the gate and
+reports every host plus `answeredBy`, so it always shows the live upstream state.
+`/api/carrier` merges the index row with SAFER, which keeps detail cards populated
+while the census is unavailable.
 
 ### Host migration (deadline 2026-12-22)
 
-Socrata marks `data.transportation.gov` deprecated with a hard sunset of
-**22 Dec 2026**. The same dataset ids are published authoritatively on
-`datahub.transportation.gov`; `lib/dot-api.ts` is the single place that builds
-those URLs, and the sync scripts point at the hub as well.
+Socrata marked `data.transportation.gov` deprecated with a hard sunset of
+**22 Dec 2026**. `datahub.transportation.gov` is the authoritative host, and
+`lib/dot-api.ts` is the single place that builds those URLs; the sync scripts point
+at the hub as well.
+
+The deadline passed without a cutover: the old portal still serves the same dataset
+ids and no longer sends the `Deprecation`/`Sunset` headers, so it is kept as the
+census failover host. One thing really did change on that date — the bulk CSV
+export (`/api/views/<id>/rows.csv?accessType=DOWNLOAD`) now returns HTTP 410
+`feature_deprecated` on both hosts. Use `/resource/<id>.json` or
+`/resource/<id>.csv`.
 
 ## Environment
 
